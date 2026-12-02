@@ -152,3 +152,5 @@ See the [Code of Conduct](CODE_OF_CONDUCT.md) document.
 ## Licensing
 
 See the [license](./LICENSE) file.
+
+<!-- aggregator docs-only validation (temporary) -->
