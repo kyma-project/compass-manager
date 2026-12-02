@@ -1,0 +1,113 @@
+name: all-checks-passed
+on:
+  pull_request:
+    types:
+      [
+        opened,
+        synchronize,
+        reopened,
+        ready_for_review,
+        edited,
+        unlabeled,
+        labeled,
+        milestoned,
+      ]
+
+jobs:
+  all-checks:
+    runs-on: ubuntu-latest
+    permissions:
+      checks: read
+      contents: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # Name of this aggregator's own check-run, excluded from the wait set
+      # so it never waits on itself.
+      SELF_NAME: all-checks
+      # Timing: initial delay lets sibling workflows register their
+      # check-runs before we start polling (reduces a false-green race);
+      # then poll until every other check reaches a terminal state.
+      DELAY_SECONDS: '20'
+      POLL_INTERVAL_SECONDS: '15'
+      MAX_RETRIES: '80' # ~20 min ceiling (20s + 80*15s)
+    steps:
+      - name: Wait for all other checks and aggregate
+        run: |
+          set -euo pipefail
+
+          # Conclusions that count as a pass for check-runs. Anything else
+          # (failure, cancelled, timed_out, action_required, stale, or an
+          # unexpected value) is treated as a failure.
+          pass_conclusions='success neutral skipped'
+
+          echo "Aggregating checks for $GH_REPO @ $HEAD_SHA (excluding '$SELF_NAME')"
+          sleep "$DELAY_SECONDS"
+
+          pending=''
+          for attempt in $(seq 1 "$MAX_RETRIES"); do
+            # All check-runs for this commit, minus our own aggregator run.
+            others=$(gh api --paginate \
+              "repos/$GH_REPO/commits/$HEAD_SHA/check-runs" \
+              --jq ".check_runs[] | select(.name != \"$SELF_NAME\") | {name, status, conclusion}")
+
+            # Any check-run not yet completed keeps us polling.
+            pending=$(printf '%s\n' "$others" \
+              | jq -r 'select(.status != "completed") | .name' || true)
+
+            if [ -z "$pending" ]; then
+              echo "All non-self check-runs are completed."
+              break
+            fi
+            echo "Attempt $attempt/$MAX_RETRIES — waiting on: $(printf '%s ' $pending)"
+            sleep "$POLL_INTERVAL_SECONDS"
+          done
+
+          if [ -n "$pending" ]; then
+            echo "::error::Timed out waiting for checks to complete: $(printf '%s ' $pending)"
+            exit 1
+          fi
+
+          # Re-read terminal state once more for evaluation.
+          others=$(gh api --paginate \
+            "repos/$GH_REPO/commits/$HEAD_SHA/check-runs" \
+            --jq ".check_runs[] | select(.name != \"$SELF_NAME\") | {name, conclusion}")
+
+          # Commit statuses (e.g. CLA bot), separate from check-runs.
+          statuses=$(gh api \
+            "repos/$GH_REPO/commits/$HEAD_SHA/status" \
+            --jq '.statuses[] | {context, state}' || true)
+
+          failed=''
+
+          # Evaluate check-runs: pass only on success/neutral/skipped.
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            name=$(printf '%s' "$line" | jq -r '.name')
+            conclusion=$(printf '%s' "$line" | jq -r '.conclusion // "null"')
+            case " $pass_conclusions " in
+              *" $conclusion "*) : ;;
+              *) failed="$failed $name($conclusion)" ;;
+            esac
+          done <<< "$others"
+
+          # Evaluate commit statuses: fail on failure/error; non-terminal
+          # states are non-blocking (the check-runs loop is the wait gate).
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            ctx=$(printf '%s' "$line" | jq -r '.context')
+            state=$(printf '%s' "$line" | jq -r '.state')
+            case "$state" in
+              failure|error) failed="$failed $ctx($state)" ;;
+              *) : ;;
+            esac
+          done <<< "$statuses"
+
+          if [ -n "$failed" ]; then
+            echo "::error::The following checks did not pass:$failed"
+            exit 1
+          fi
+
+          echo "All checks passed."
