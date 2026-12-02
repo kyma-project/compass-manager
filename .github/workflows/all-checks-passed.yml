@@ -14,7 +14,7 @@ on:
       ]
 
 jobs:
-  all-checks:
+  frog-all-checks:
     runs-on: ubuntu-latest
     permissions:
       checks: read
@@ -25,8 +25,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       # Name of this aggregator's own check-run, excluded from the wait set
-      # so it never waits on itself.
-      SELF_NAME: all-checks
+      # so it never waits on itself. Must match the job name above.
+      SELF_NAME: frog-all-checks
+      # Space-separated list of check-run names to exclude from gating.
+      # Use this to temporarily disable a known-failing job without deleting
+      # it (e.g. EXCLUDE_CHECKS: 'golangci-lint unit-tests'). Excluded names
+      # are dropped from BOTH the wait loop and the pass/fail evaluation.
+      EXCLUDE_CHECKS: ''
       # Timing: initial delay lets sibling workflows register their
       # check-runs before we start polling (reduces a false-green race);
       # then poll until every other check reaches a terminal state.
@@ -43,64 +48,73 @@ jobs:
           # unexpected value) is treated as a failure.
           pass_conclusions='success neutral skipped'
 
-          echo "Aggregating checks for $GH_REPO @ $HEAD_SHA (excluding '$SELF_NAME')"
+          # Build the set of names to exclude: this job itself, plus any
+          # names listed in EXCLUDE_CHECKS.
+          excluded="$SELF_NAME $EXCLUDE_CHECKS"
+          is_excluded() {
+            local name="$1"
+            for e in $excluded; do
+              [ "$name" = "$e" ] && return 0
+            done
+            return 1
+          }
+
+          echo "Aggregating checks for $GH_REPO @ $HEAD_SHA"
+          echo "Excluded from gating: $excluded"
           sleep "$DELAY_SECONDS"
 
           pending=''
           for attempt in $(seq 1 "$MAX_RETRIES"); do
-            # All check-runs for this commit, minus our own aggregator run.
-            others=$(gh api --paginate \
+            # All check-runs for this commit as "status<TAB>name" lines.
+            all=$(gh api --paginate \
               "repos/$GH_REPO/commits/$HEAD_SHA/check-runs" \
-              --jq ".check_runs[] | select(.name != \"$SELF_NAME\") | {name, status, conclusion}")
+              --jq '.check_runs[] | "\(.status)\t\(.name)"')
 
-            # Any check-run not yet completed keeps us polling.
-            pending=$(printf '%s\n' "$others" \
-              | jq -r 'select(.status != "completed") | .name' || true)
+            pending=''
+            while IFS=$'\t' read -r status name; do
+              [ -z "$name" ] && continue
+              is_excluded "$name" && continue
+              [ "$status" != "completed" ] && pending="$pending$name;"
+            done <<< "$all"
 
             if [ -z "$pending" ]; then
-              echo "All non-self check-runs are completed."
+              echo "All non-excluded check-runs are completed."
               break
             fi
-            echo "Attempt $attempt/$MAX_RETRIES — waiting on: $(printf '%s ' $pending)"
+            echo "Attempt $attempt/$MAX_RETRIES — waiting on: ${pending//;/ }"
             sleep "$POLL_INTERVAL_SECONDS"
           done
 
           if [ -n "$pending" ]; then
-            echo "::error::Timed out waiting for checks to complete: $(printf '%s ' $pending)"
+            echo "::error::Timed out waiting for checks to complete: ${pending//;/ }"
             exit 1
           fi
-
-          # Re-read terminal state once more for evaluation.
-          others=$(gh api --paginate \
-            "repos/$GH_REPO/commits/$HEAD_SHA/check-runs" \
-            --jq ".check_runs[] | select(.name != \"$SELF_NAME\") | {name, conclusion}")
-
-          # Commit statuses (e.g. CLA bot), separate from check-runs.
-          statuses=$(gh api \
-            "repos/$GH_REPO/commits/$HEAD_SHA/status" \
-            --jq '.statuses[] | {context, state}' || true)
 
           failed=''
 
           # Evaluate check-runs: pass only on success/neutral/skipped.
-          while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            name=$(printf '%s' "$line" | jq -r '.name')
-            conclusion=$(printf '%s' "$line" | jq -r '.conclusion // "null"')
+          all=$(gh api --paginate \
+            "repos/$GH_REPO/commits/$HEAD_SHA/check-runs" \
+            --jq '.check_runs[] | "\(.conclusion // "null")\t\(.name)"')
+          while IFS=$'\t' read -r conclusion name; do
+            [ -z "$name" ] && continue
+            is_excluded "$name" && continue
             case " $pass_conclusions " in
               *" $conclusion "*) : ;;
               *) failed="$failed $name($conclusion)" ;;
             esac
-          done <<< "$others"
+          done <<< "$all"
 
           # Evaluate commit statuses: fail on failure/error; non-terminal
-          # states are non-blocking (the check-runs loop is the wait gate).
-          while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            ctx=$(printf '%s' "$line" | jq -r '.context')
-            state=$(printf '%s' "$line" | jq -r '.state')
+          # states are non-blocking. Excludable by context name too.
+          statuses=$(gh api \
+            "repos/$GH_REPO/commits/$HEAD_SHA/status" \
+            --jq '.statuses[] | "\(.state)\t\(.context)"' || true)
+          while IFS=$'\t' read -r state context; do
+            [ -z "$context" ] && continue
+            is_excluded "$context" && continue
             case "$state" in
-              failure|error) failed="$failed $ctx($state)" ;;
+              failure|error) failed="$failed $context($state)" ;;
               *) : ;;
             esac
           done <<< "$statuses"
