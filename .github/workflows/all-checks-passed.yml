@@ -21,7 +21,7 @@ jobs:
       contents: read
       statuses: read
     env:
-      GH_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       # Name of this aggregator's own check-run, excluded from the wait set
