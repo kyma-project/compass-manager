@@ -37,7 +37,7 @@ jobs:
       # then poll until every other check reaches a terminal state.
       DELAY_SECONDS: '20'
       POLL_INTERVAL_SECONDS: '15'
-      MAX_RETRIES: '80' # ~20 min ceiling (20s + 80*15s)
+      MAX_RETRIES: '120' # ~30 min ceiling (20s + 120*15s)
     steps:
       - name: Wait for all other checks and aggregate
         run: |
