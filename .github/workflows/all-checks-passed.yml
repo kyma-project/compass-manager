@@ -64,50 +64,64 @@ jobs:
           sleep "$DELAY_SECONDS"
 
           pending=''
+          seen=0
+          snapshot=''
           for attempt in $(seq 1 "$MAX_RETRIES"); do
-            # All check-runs for this commit as "status<TAB>name" lines.
+            # All check-runs for this commit as "status<TAB>conclusion<TAB>name".
             all=$(gh api --paginate \
               "repos/$GH_REPO/commits/$HEAD_SHA/check-runs" \
-              --jq '.check_runs[] | "\(.status)\t\(.name)"')
+              --jq '.check_runs[] | "\(.status)\t\(.conclusion // "null")\t\(.name)"')
 
             pending=''
-            while IFS=$'\t' read -r status name; do
+            seen=0
+            while IFS=$'\t' read -r status conclusion name; do
               [ -z "$name" ] && continue
               is_excluded "$name" && continue
+              seen=$((seen + 1))
               [ "$status" != "completed" ] && pending="$pending$name;"
             done <<< "$all"
 
-            if [ -z "$pending" ]; then
-              echo "All non-excluded check-runs are completed."
+            # Break only once we have observed at least one non-excluded
+            # check-run AND none of them are still pending. Requiring seen>0
+            # guards against a false green when sibling workflows have not
+            # yet registered their check-runs on the first poll(s).
+            if [ "$seen" -gt 0 ] && [ -z "$pending" ]; then
+              echo "All $seen non-excluded check-runs are completed."
+              # Keep this terminal snapshot for evaluation below, so the
+              # verdict is computed from the exact state we waited on
+              # (avoids a second API call racing a force-push re-trigger).
+              snapshot="$all"
               break
             fi
-            echo "Attempt $attempt/$MAX_RETRIES — waiting on: ${pending//;/ }"
+            echo "Attempt $attempt/$MAX_RETRIES — waiting on: ${pending//;/ } (seen: $seen)"
             sleep "$POLL_INTERVAL_SECONDS"
           done
 
-          if [ -n "$pending" ]; then
-            echo "::error::Timed out waiting for checks to complete: ${pending//;/ }"
+          if [ -n "$pending" ] || [ "$seen" -eq 0 ]; then
+            if [ "$seen" -eq 0 ]; then
+              echo "::error::Timed out: no non-excluded check-runs ever appeared for $HEAD_SHA"
+            else
+              echo "::error::Timed out waiting for checks to complete: ${pending//;/ }"
+            fi
             exit 1
           fi
 
           failed=''
 
-          # Evaluate check-runs: pass only on success/neutral/skipped.
-          all=$(gh api --paginate \
-            "repos/$GH_REPO/commits/$HEAD_SHA/check-runs" \
-            --jq '.check_runs[] | "\(.conclusion // "null")\t\(.name)"')
-          while IFS=$'\t' read -r conclusion name; do
+          # Evaluate check-runs from the terminal snapshot captured above:
+          # pass only on success/neutral/skipped.
+          while IFS=$'\t' read -r status conclusion name; do
             [ -z "$name" ] && continue
             is_excluded "$name" && continue
             case " $pass_conclusions " in
               *" $conclusion "*) : ;;
               *) failed="$failed $name($conclusion)" ;;
             esac
-          done <<< "$all"
+          done <<< "$snapshot"
 
           # Evaluate commit statuses: fail on failure/error; non-terminal
           # states are non-blocking. Excludable by context name too.
-          statuses=$(gh api \
+          statuses=$(gh api --paginate \
             "repos/$GH_REPO/commits/$HEAD_SHA/status" \
             --jq '.statuses[] | "\(.state)\t\(.context)"' || true)
           while IFS=$'\t' read -r state context; do
