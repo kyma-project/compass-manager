@@ -72,12 +72,6 @@ jobs:
           done
           rm "$output~"
 
-      - name: coveralls github action
-        uses: coverallsapp/github-action@648a8eb78e6d50909eff900e4ec85cab4524a45b # v2.3.6
-        with:
-          format: golang
-          file: ./coverage-filtered.txt
-          fail-on-error: false
       - name: Upload test logs artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: success() || failure()
