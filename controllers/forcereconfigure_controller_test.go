@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/kyma-project/compass-manager/api/v1beta1"
 	"github.com/kyma-project/compass-manager/controllers/mocks"
@@ -16,8 +15,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
-
-const testRequeueTime = 3 * time.Minute
 
 func newForceReconfigureTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
@@ -35,11 +32,10 @@ func newTestReconciler(fakeClient *fake.ClientBuilder, mockConfigurator *mocks.C
 	s := fakeClient.Build()
 	logger := logrus.New()
 	return &ForceReconfigureReconciler{
-		Client:                   s,
-		Log:                      logger,
-		Configurator:             mockConfigurator,
-		cluster:                  NewControlPlaneInterface(s, logger, false),
-		requeueTimeForKubeconfig: testRequeueTime,
+		Client:       s,
+		Log:          logger,
+		Configurator: mockConfigurator,
+		cluster:      NewControlPlaneInterface(s, logger, false),
 	}
 }
 
@@ -106,7 +102,7 @@ func TestForceReconfigure_SkipsWhenDeletionInProgress(t *testing.T) {
 	mockConfigurator.AssertNotCalled(t, "ConfigureCompassRuntimeAgent")
 }
 
-func TestForceReconfigure_RequeuesWhenKubeconfigMissing(t *testing.T) {
+func TestForceReconfigure_StopsWhenKubeconfigMissing(t *testing.T) {
 	t.Parallel()
 
 	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
@@ -120,8 +116,8 @@ func TestForceReconfigure_RequeuesWhenKubeconfigMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
-	if result.RequeueAfter != testRequeueTime {
-		t.Fatalf("expected requeue after %s, got %s", testRequeueTime, result.RequeueAfter)
+	if result.RequeueAfter != 0 {
+		t.Fatalf("expected no requeue, got RequeueAfter=%s", result.RequeueAfter)
 	}
 	mockConfigurator.AssertNotCalled(t, "ConfigureCompassRuntimeAgent")
 }

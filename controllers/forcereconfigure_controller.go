@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"time"
 
 	"github.com/kyma-project/compass-manager/api/v1beta1"
 	"github.com/pkg/errors"
@@ -15,20 +14,18 @@ import (
 )
 
 type ForceReconfigureReconciler struct {
-	Client                   client.Client
-	Log                      *log.Logger
-	Configurator             Configurator
-	cluster                  *ControlPlaneInterface
-	requeueTimeForKubeconfig time.Duration
+	Client       client.Client
+	Log          *log.Logger
+	Configurator Configurator
+	cluster      *ControlPlaneInterface
 }
 
-func NewForceReconfigureReconciler(mgr manager.Manager, log *log.Logger, configurator Configurator, requeueTimeForKubeconfig time.Duration, dryRun bool) *ForceReconfigureReconciler {
+func NewForceReconfigureReconciler(mgr manager.Manager, log *log.Logger, configurator Configurator, dryRun bool) *ForceReconfigureReconciler {
 	return &ForceReconfigureReconciler{
-		Client:                   mgr.GetClient(),
-		Log:                      log,
-		Configurator:             configurator,
-		cluster:                  NewControlPlaneInterface(mgr.GetClient(), log, dryRun),
-		requeueTimeForKubeconfig: requeueTimeForKubeconfig,
+		Client:       mgr.GetClient(),
+		Log:          log,
+		Configurator: configurator,
+		cluster:      NewControlPlaneInterface(mgr.GetClient(), log, dryRun),
 	}
 }
 
@@ -61,8 +58,8 @@ func (r *ForceReconfigureReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, errors.Wrapf(err, "failed to get kubeconfig for CompassManagerMapping %s", req.Name)
 	}
 	if isNotFound(err) || len(kubeconfig) == 0 {
-		r.Log.Infof("Kubeconfig for CompassManagerMapping %s not available. Next attempt in %s", req.Name, r.requeueTimeForKubeconfig)
-		return ctrl.Result{RequeueAfter: r.requeueTimeForKubeconfig}, nil
+		r.Log.Warnf("Kubeconfig for CompassManagerMapping %s not available, skipping force reconfiguration", req.Name)
+		return ctrl.Result{}, nil
 	}
 
 	if err := r.Configurator.ConfigureCompassRuntimeAgent(kubeconfig, compassRuntimeID, globalAccount); err != nil {
