@@ -147,6 +147,12 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "CompassManager")
 		os.Exit(1)
 	}
+
+	forceReconfigureReconciler := controllers.NewForceReconfigureReconciler(mgr, log, runtimeAgentConfigurator, cfg.DryRun)
+	if err = forceReconfigureReconciler.SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "ForceReconfigure")
+		os.Exit(1)
+	}
 	//+kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
