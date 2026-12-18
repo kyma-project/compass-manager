@@ -39,7 +39,7 @@ const (
 	LabelSubaccountID     = "kyma-project.io/subaccount-id"
 	LabelDryRun           = "kyma-project.io/cm-dry-run"
 
-	AnnotationForceReconfigure = "kyma-project.io/cm-force-reconfigure"
+	AnnotationForceReconfigure = "kyma-project.io/cm-force-cra-reconfigure"
 
 	ApplicationConnectorModuleName = "application-connector"
 	// KubeconfigKey is the name of the key in the secret storing cluster credentials.
