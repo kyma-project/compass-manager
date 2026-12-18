@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kyma-project/compass-manager/api/v1beta1"
 	"github.com/kyma-project/compass-manager/controllers/mocks"
@@ -15,6 +16,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+const testRequeueTime = 3 * time.Minute
 
 func newForceReconfigureTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
@@ -28,14 +31,24 @@ func newForceReconfigureTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func TestForceReconfigure_SkipsWhenAnnotationAbsent(t *testing.T) {
-	t.Parallel()
+func newTestReconciler(fakeClient *fake.ClientBuilder, mockConfigurator *mocks.Configurator) *ForceReconfigureReconciler {
+	s := fakeClient.Build()
+	logger := logrus.New()
+	return &ForceReconfigureReconciler{
+		Client:                   s,
+		Log:                      logger,
+		Configurator:             mockConfigurator,
+		cluster:                  NewControlPlaneInterface(s, logger, false),
+		requeueTimeForKubeconfig: testRequeueTime,
+	}
+}
 
-	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
-	mapping := &v1beta1.CompassManagerMapping{
+func testMapping(name types.NamespacedName, annotations map[string]string) *v1beta1.CompassManagerMapping {
+	return &v1beta1.CompassManagerMapping{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name.Name,
 			Namespace: name.Namespace,
+			Annotations: annotations,
 			Labels: map[string]string{
 				LabelCompassID:       "runtime-id",
 				LabelGlobalAccountID: "global-account",
@@ -43,21 +56,72 @@ func TestForceReconfigure_SkipsWhenAnnotationAbsent(t *testing.T) {
 			},
 		},
 	}
+}
+
+func testSecret(name types.NamespacedName, kubeconfig []byte) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name.Name,
+			Namespace: name.Namespace,
+			Labels:    map[string]string{LabelKymaName: name.Name},
+		},
+		Data: map[string][]byte{KubeconfigKey: kubeconfig},
+	}
+}
+
+func TestForceReconfigure_SkipsWhenAnnotationAbsent(t *testing.T) {
+	t.Parallel()
+
+	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
+	mapping := testMapping(name, nil)
 
 	mockConfigurator := &mocks.Configurator{}
-	fakeClient := fake.NewClientBuilder().WithScheme(newForceReconfigureTestScheme(t)).WithObjects(mapping).Build()
-	logger := logrus.New()
-
-	reconciler := &ForceReconfigureReconciler{
-		Client:       fakeClient,
-		Log:          logger,
-		Configurator: mockConfigurator,
-		cluster:      NewControlPlaneInterface(fakeClient, logger, false),
-	}
+	s := newForceReconfigureTestScheme(t)
+	reconciler := newTestReconciler(fake.NewClientBuilder().WithScheme(s).WithObjects(mapping), mockConfigurator)
 
 	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: name})
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
+	}
+	mockConfigurator.AssertNotCalled(t, "ConfigureCompassRuntimeAgent")
+}
+
+func TestForceReconfigure_SkipsWhenDeletionInProgress(t *testing.T) {
+	t.Parallel()
+
+	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
+	now := metav1.Now()
+	mapping := testMapping(name, map[string]string{AnnotationForceReconfigure: "true"})
+	mapping.DeletionTimestamp = &now
+	mapping.Finalizers = []string{Finalizer}
+
+	mockConfigurator := &mocks.Configurator{}
+	s := newForceReconfigureTestScheme(t)
+	reconciler := newTestReconciler(fake.NewClientBuilder().WithScheme(s).WithObjects(mapping), mockConfigurator)
+
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: name})
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	mockConfigurator.AssertNotCalled(t, "ConfigureCompassRuntimeAgent")
+}
+
+func TestForceReconfigure_RequeuesWhenKubeconfigMissing(t *testing.T) {
+	t.Parallel()
+
+	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
+	mapping := testMapping(name, map[string]string{AnnotationForceReconfigure: "true"})
+
+	mockConfigurator := &mocks.Configurator{}
+	s := newForceReconfigureTestScheme(t)
+	reconciler := newTestReconciler(fake.NewClientBuilder().WithScheme(s).WithObjects(mapping), mockConfigurator)
+
+	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: name})
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	if result.RequeueAfter != testRequeueTime {
+		t.Fatalf("expected requeue after %s, got %s", testRequeueTime, result.RequeueAfter)
 	}
 	mockConfigurator.AssertNotCalled(t, "ConfigureCompassRuntimeAgent")
 }
@@ -67,42 +131,14 @@ func TestForceReconfigure_ConfiguresAndRemovesAnnotation(t *testing.T) {
 
 	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
 	kubeconfig := []byte("kubeconfig-data")
-	mapping := &v1beta1.CompassManagerMapping{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name.Name,
-			Namespace: name.Namespace,
-			Annotations: map[string]string{
-				AnnotationForceReconfigure: "true",
-			},
-			Labels: map[string]string{
-				LabelCompassID:       "runtime-id",
-				LabelGlobalAccountID: "global-account",
-				LabelKymaName:        name.Name,
-			},
-		},
-	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name.Name,
-			Namespace: name.Namespace,
-			Labels:    map[string]string{LabelKymaName: name.Name},
-		},
-		Data: map[string][]byte{KubeconfigKey: kubeconfig},
-	}
+	mapping := testMapping(name, map[string]string{AnnotationForceReconfigure: "true"})
+	secret := testSecret(name, kubeconfig)
 
 	mockConfigurator := &mocks.Configurator{}
 	mockConfigurator.On("ConfigureCompassRuntimeAgent", kubeconfig, "runtime-id", "global-account").Return(nil)
 
 	s := newForceReconfigureTestScheme(t)
-	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(mapping, secret).Build()
-	logger := logrus.New()
-
-	reconciler := &ForceReconfigureReconciler{
-		Client:       fakeClient,
-		Log:          logger,
-		Configurator: mockConfigurator,
-		cluster:      NewControlPlaneInterface(fakeClient, logger, false),
-	}
+	reconciler := newTestReconciler(fake.NewClientBuilder().WithScheme(s).WithObjects(mapping, secret), mockConfigurator)
 
 	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: name})
 	if err != nil {
@@ -112,7 +148,7 @@ func TestForceReconfigure_ConfiguresAndRemovesAnnotation(t *testing.T) {
 	mockConfigurator.AssertCalled(t, "ConfigureCompassRuntimeAgent", kubeconfig, "runtime-id", "global-account")
 
 	updated := &v1beta1.CompassManagerMapping{}
-	if err := fakeClient.Get(context.Background(), name, updated); err != nil {
+	if err := reconciler.Client.Get(context.Background(), name, updated); err != nil {
 		t.Fatalf("failed to get updated mapping: %v", err)
 	}
 	if updated.Annotations[AnnotationForceReconfigure] != "" {
@@ -125,42 +161,14 @@ func TestForceReconfigure_KeepsAnnotationOnConfigureFailure(t *testing.T) {
 
 	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
 	kubeconfig := []byte("kubeconfig-data")
-	mapping := &v1beta1.CompassManagerMapping{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name.Name,
-			Namespace: name.Namespace,
-			Annotations: map[string]string{
-				AnnotationForceReconfigure: "true",
-			},
-			Labels: map[string]string{
-				LabelCompassID:       "runtime-id",
-				LabelGlobalAccountID: "global-account",
-				LabelKymaName:        name.Name,
-			},
-		},
-	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name.Name,
-			Namespace: name.Namespace,
-			Labels:    map[string]string{LabelKymaName: name.Name},
-		},
-		Data: map[string][]byte{KubeconfigKey: kubeconfig},
-	}
+	mapping := testMapping(name, map[string]string{AnnotationForceReconfigure: "true"})
+	secret := testSecret(name, kubeconfig)
 
 	mockConfigurator := &mocks.Configurator{}
 	mockConfigurator.On("ConfigureCompassRuntimeAgent", kubeconfig, "runtime-id", "global-account").Return(errors.New("configuration failed"))
 
 	s := newForceReconfigureTestScheme(t)
-	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(mapping, secret).Build()
-	logger := logrus.New()
-
-	reconciler := &ForceReconfigureReconciler{
-		Client:       fakeClient,
-		Log:          logger,
-		Configurator: mockConfigurator,
-		cluster:      NewControlPlaneInterface(fakeClient, logger, false),
-	}
+	reconciler := newTestReconciler(fake.NewClientBuilder().WithScheme(s).WithObjects(mapping, secret), mockConfigurator)
 
 	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: name})
 	if err == nil {
@@ -168,7 +176,7 @@ func TestForceReconfigure_KeepsAnnotationOnConfigureFailure(t *testing.T) {
 	}
 
 	updated := &v1beta1.CompassManagerMapping{}
-	if err := fakeClient.Get(context.Background(), name, updated); err != nil {
+	if err := reconciler.Client.Get(context.Background(), name, updated); err != nil {
 		t.Fatalf("failed to get mapping: %v", err)
 	}
 	if updated.Annotations[AnnotationForceReconfigure] == "" {

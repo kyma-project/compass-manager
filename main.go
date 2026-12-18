@@ -148,7 +148,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	forceReconfigureReconciler := controllers.NewForceReconfigureReconciler(mgr, log, runtimeAgentConfigurator, cfg.DryRun)
+	forceReconfigureReconciler := controllers.NewForceReconfigureReconciler(mgr, log, runtimeAgentConfigurator, requeueTimeForKubeconfig, cfg.DryRun)
 	if err = forceReconfigureReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "ForceReconfigure")
 		os.Exit(1)
