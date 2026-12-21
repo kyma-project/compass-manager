@@ -63,6 +63,7 @@ func (r *ForceReconfigureReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 
 	if err := r.Configurator.ConfigureCompassRuntimeAgent(kubeconfig, compassRuntimeID, globalAccount); err != nil {
+		r.Log.Warnf("Failed to reconfigure Compass Runtime Agent for CompassManagerMapping %s: %v", req.Name, err)
 		return ctrl.Result{}, errors.Wrapf(err, "failed to reconfigure Compass Runtime Agent for CompassManagerMapping %s", req.Name)
 	}
 
