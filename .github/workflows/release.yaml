@@ -40,9 +40,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-    uses: ./.github/workflows/upload-release-report.yaml
+    uses: kyma-project/compliancy/.github/workflows/notify-release-report.yml@2ac946bd8660cce3e1f0f6ad7399e65a7f623061
+    secrets: inherit
     with:
       release_version: ${{ github.ref_name }}
-    secrets:
-      RELEASE_LOG_UPLOADER_SA: ${{ secrets.RELEASE_LOG_UPLOADER_SA }}
-
