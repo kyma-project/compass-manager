@@ -39,7 +39,7 @@ const (
 	LabelSubaccountID     = "kyma-project.io/subaccount-id"
 	LabelDryRun           = "kyma-project.io/cm-dry-run"
 
-	AnnotationForceReconfigure = "kyma-project.io/cm-refresh-cra-token"
+	AnnotationRefreshCRAToken = "kyma-project.io/cm-refresh-cra-token"
 
 	ApplicationConnectorModuleName = "application-connector"
 	// KubeconfigKey is the name of the key in the secret storing cluster credentials.
@@ -58,7 +58,7 @@ func (e *DirectorError) Error() string {
 }
 
 //+kubebuilder:rbac:groups=operator.kyma-project.io,resources=kymas,verbs=get;list;watch,namespace=kcp-system
-//+kubebuilder:rbac:groups=operator.kyma-project.io,resources=compassmanagermappings,verbs=create;get;list;delete;watch;update,namespace=kcp-system
+//+kubebuilder:rbac:groups=operator.kyma-project.io,resources=compassmanagermappings,verbs=create;get;list;delete;watch;update;patch,namespace=kcp-system
 //+kubebuilder:rbac:groups=operator.kyma-project.io,resources=compassmanagermappings/status,verbs=get;update;patch,namespace=kcp-system
 //+kubebuilder:rbac:groups=operator.kyma-project.io,resources=compassmanagermappings/finalizers,verbs=update;get,namespace=kcp-system
 //+kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch,namespace=kcp-system

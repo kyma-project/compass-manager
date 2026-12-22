@@ -42,8 +42,8 @@ func newTestReconciler(fakeClient *fake.ClientBuilder, mockConfigurator *mocks.C
 func testMapping(name types.NamespacedName, annotations map[string]string) *v1beta1.CompassManagerMapping {
 	return &v1beta1.CompassManagerMapping{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name.Name,
-			Namespace: name.Namespace,
+			Name:        name.Name,
+			Namespace:   name.Namespace,
 			Annotations: annotations,
 			Labels: map[string]string{
 				LabelCompassID:       "runtime-id",
@@ -63,6 +63,29 @@ func testSecret(name types.NamespacedName, kubeconfig []byte) *corev1.Secret {
 		},
 		Data: map[string][]byte{KubeconfigKey: kubeconfig},
 	}
+}
+
+func TestForceReconfigure_SkipsWhenLabelsMissing(t *testing.T) {
+	t.Parallel()
+
+	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
+	mapping := &v1beta1.CompassManagerMapping{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        name.Name,
+			Namespace:   name.Namespace,
+			Annotations: map[string]string{AnnotationRefreshCRAToken: "true"},
+		},
+	}
+
+	mockConfigurator := &mocks.Configurator{}
+	s := newForceReconfigureTestScheme(t)
+	reconciler := newTestReconciler(fake.NewClientBuilder().WithScheme(s).WithObjects(mapping), mockConfigurator)
+
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: name})
+	if err != nil {
+		t.Fatalf("expected no error on missing labels, got: %v", err)
+	}
+	mockConfigurator.AssertNotCalled(t, "ConfigureCompassRuntimeAgent")
 }
 
 func TestForceReconfigure_SkipsWhenAnnotationAbsent(t *testing.T) {
@@ -87,7 +110,7 @@ func TestForceReconfigure_SkipsWhenDeletionInProgress(t *testing.T) {
 
 	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
 	now := metav1.Now()
-	mapping := testMapping(name, map[string]string{AnnotationForceReconfigure: "true"})
+	mapping := testMapping(name, map[string]string{AnnotationRefreshCRAToken: "true"})
 	mapping.DeletionTimestamp = &now
 	mapping.Finalizers = []string{Finalizer}
 
@@ -106,7 +129,7 @@ func TestForceReconfigure_StopsWhenKubeconfigMissing(t *testing.T) {
 	t.Parallel()
 
 	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
-	mapping := testMapping(name, map[string]string{AnnotationForceReconfigure: "true"})
+	mapping := testMapping(name, map[string]string{AnnotationRefreshCRAToken: "true"})
 
 	mockConfigurator := &mocks.Configurator{}
 	s := newForceReconfigureTestScheme(t)
@@ -127,7 +150,7 @@ func TestForceReconfigure_ConfiguresAndRemovesAnnotation(t *testing.T) {
 
 	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
 	kubeconfig := []byte("kubeconfig-data")
-	mapping := testMapping(name, map[string]string{AnnotationForceReconfigure: "true"})
+	mapping := testMapping(name, map[string]string{AnnotationRefreshCRAToken: "true"})
 	secret := testSecret(name, kubeconfig)
 
 	mockConfigurator := &mocks.Configurator{}
@@ -147,7 +170,7 @@ func TestForceReconfigure_ConfiguresAndRemovesAnnotation(t *testing.T) {
 	if err := reconciler.Client.Get(context.Background(), name, updated); err != nil {
 		t.Fatalf("failed to get updated mapping: %v", err)
 	}
-	if updated.Annotations[AnnotationForceReconfigure] != "" {
+	if updated.Annotations[AnnotationRefreshCRAToken] != "" {
 		t.Fatal("expected force-reconfigure annotation to be removed after successful reconfiguration")
 	}
 }
@@ -157,7 +180,7 @@ func TestForceReconfigure_KeepsAnnotationOnConfigureFailure(t *testing.T) {
 
 	name := types.NamespacedName{Name: "test-mapping", Namespace: "kcp-system"}
 	kubeconfig := []byte("kubeconfig-data")
-	mapping := testMapping(name, map[string]string{AnnotationForceReconfigure: "true"})
+	mapping := testMapping(name, map[string]string{AnnotationRefreshCRAToken: "true"})
 	secret := testSecret(name, kubeconfig)
 
 	mockConfigurator := &mocks.Configurator{}
@@ -175,7 +198,7 @@ func TestForceReconfigure_KeepsAnnotationOnConfigureFailure(t *testing.T) {
 	if err := reconciler.Client.Get(context.Background(), name, updated); err != nil {
 		t.Fatalf("failed to get mapping: %v", err)
 	}
-	if updated.Annotations[AnnotationForceReconfigure] == "" {
+	if updated.Annotations[AnnotationRefreshCRAToken] == "" {
 		t.Fatal("expected force-reconfigure annotation to be retained after failed reconfiguration")
 	}
 }

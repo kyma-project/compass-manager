@@ -42,7 +42,7 @@ func (r *ForceReconfigureReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, nil
 	}
 
-	if mapping.Annotations[AnnotationForceReconfigure] == "" {
+	if mapping.Annotations[AnnotationRefreshCRAToken] != "true" {
 		return ctrl.Result{}, nil
 	}
 
@@ -50,7 +50,8 @@ func (r *ForceReconfigureReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	globalAccount := mapping.Labels[LabelGlobalAccountID]
 
 	if compassRuntimeID == "" || globalAccount == "" {
-		return ctrl.Result{}, errors.Errorf("CompassManagerMapping %s missing required labels", req.Name)
+		r.Log.Warnf("CompassManagerMapping %s missing required labels, skipping until labels are set", req.Name)
+		return ctrl.Result{}, nil
 	}
 
 	kubeconfig, err := r.cluster.GetKubeconfig(req.NamespacedName)
@@ -67,9 +68,10 @@ func (r *ForceReconfigureReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, errors.Wrapf(err, "failed to reconfigure Compass Runtime Agent for CompassManagerMapping %s", req.Name)
 	}
 
-	delete(mapping.Annotations, AnnotationForceReconfigure)
-	if err := r.Client.Update(ctx, &mapping); err != nil {
-		return ctrl.Result{}, errors.Wrapf(err, "failed to remove force-reconfigure annotation from CompassManagerMapping %s", req.Name)
+	patch := client.MergeFrom(mapping.DeepCopy())
+	delete(mapping.Annotations, AnnotationRefreshCRAToken)
+	if err := r.Client.Patch(ctx, &mapping, patch); err != nil {
+		return ctrl.Result{}, errors.Wrapf(err, "failed to remove refresh-cra-token annotation from CompassManagerMapping %s", req.Name)
 	}
 
 	r.Log.Infof("ForceReconfigure completed for CompassManagerMapping %s", req.Name)
@@ -79,10 +81,10 @@ func (r *ForceReconfigureReconciler) Reconcile(ctx context.Context, req ctrl.Req
 func (r *ForceReconfigureReconciler) SetupWithManager(mgr manager.Manager) error {
 	annotationFilter := predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
-			return e.Object.GetAnnotations()[AnnotationForceReconfigure] != ""
+			return e.Object.GetAnnotations()[AnnotationRefreshCRAToken] == "true"
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectNew.GetAnnotations()[AnnotationForceReconfigure] != ""
+			return e.ObjectNew.GetAnnotations()[AnnotationRefreshCRAToken] == "true"
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool {
 			return false
